@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         return prefs.getBoolean("done_$name", false)
     }
 
-    private fun checklistText(): String = prayers.joinToString("   ") { name ->
+    private fun checklistText(): String = farduPrayers.joinToString("   ") { name ->
         (if (prayerDone(name)) "✓ " else "○ ") + name
     }
 
@@ -163,6 +163,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 target = prayerTargets[selectedPrayer] ?: 2
                 sujud = 0
                 prayerMode = true
+                sessionStartMillis = 0L
+                sessionSaved = false
                 showPreparationCountdown()
             }.show()
     }
@@ -181,6 +183,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             override fun run() {
                 remaining--
                 if (remaining <= 0) {
+                    countdownRunnable = null
                     buildPrayerUi()
                     startStopwatch()
                     render(false)
@@ -670,7 +673,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val now = System.currentTimeMillis()
 
         // 1 sujud = status berubah dari jauh -> dekat
-        if (near && !isNear && now - lastCountTime > 800 && !finished) {
+        if (near && !isNear && now - lastCountTime > 800 && !finished && (!prayerMode || sessionStartMillis > 0L)) {
             lastCountTime = now
             sujud++
             if (finished) {
