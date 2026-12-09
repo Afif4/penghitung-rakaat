@@ -256,6 +256,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         stylePill(btnCalibration, true)
         root.addView(btnCalibration, lp(wrap, wrap, 12))
 
+        val btnStartPrayer = pill("Mulai Sholat") {
+            prayerMode = true
+            buildPrayerUi()
+            render(false)
+        }
+        stylePill(btnStartPrayer, true)
+        root.addView(btnStartPrayer, lp(wrap, wrap, 12))
+
         root.addView(
             text(
                 "Taruh HP di sebelah kiri tempat dahi saat sujud, layar menghadap atas.",
