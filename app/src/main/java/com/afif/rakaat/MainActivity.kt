@@ -13,6 +13,9 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.app.DatePickerDialog
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.Gravity
@@ -28,6 +31,9 @@ import androidx.appcompat.app.AppCompatActivity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Calendar
+import org.json.JSONArray
+import org.json.JSONObject
 
 class RingView(context: Context, private val stroke: Float) : View(context) {
 
@@ -75,10 +81,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var lastCountTime = 0L
     private var prayerMode = false
     private var prayerCounter: TextView? = null
+    private var timerText: TextView? = null
+    private var sessionStartMillis = 0L
+    private var sessionSaved = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var timerRunnable: Runnable? = null
+    private var countdownRunnable: Runnable? = null
     private var selectedPrayer = "Subuh"
     private var tvPrayerChecklist: TextView? = null
-    private val prayers = listOf("Subuh", "Zuhur", "Asar", "Magrib", "Isya")
-    private val prayerTargets = mapOf("Subuh" to 2, "Zuhur" to 4, "Asar" to 4, "Magrib" to 3, "Isya" to 4)
+    private val farduPrayers = listOf("Subuh", "Zuhur", "Asar", "Magrib", "Isya")
+    private val sunnahPrayers = listOf("Istikharah", "Hajat", "Taubat", "Tasbih")
+    private val prayers = farduPrayers + sunnahPrayers
+    private val prayerTargets = mapOf("Subuh" to 2, "Zuhur" to 4, "Asar" to 4, "Magrib" to 3, "Isya" to 4,
+        "Istikharah" to 2, "Hajat" to 2, "Taubat" to 2, "Tasbih" to 4)
 
     private lateinit var ring: RingView
     private lateinit var tvRakaat: TextView
@@ -113,7 +128,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (prefs.getString("date", "") == today()) prefs.getInt("count", 0) else 0
 
     private fun prayerDone(name: String): Boolean {
-        if (prefs.getString("prayer_date", "") != today()) return false
+        if (name !in farduPrayers || prefs.getString("prayer_date", "") != today()) return false
         return prefs.getBoolean("done_$name", false)
     }
 
@@ -136,24 +151,114 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun showPrayerPicker() {
         val labels = prayers.map { name ->
-            "${name} — ${prayerTargets[name]} rakaat" +
-                if (prayerDone(name)) "  ✓ selesai" else ""
+            val kind = if (name in farduPrayers) "Fardu" else "Sunnah"
+            "$name · $kind · ${prayerTargets[name]} rakaat" + if (prayerDone(name)) " ✓ selesai" else ""
         }.toTypedArray()
         var choice = prayers.indexOf(selectedPrayer).coerceAtLeast(0)
-        AlertDialog.Builder(this)
-            .setTitle("Pilih sholat")
+        AlertDialog.Builder(this).setTitle("Pilih sholat")
             .setSingleChoiceItems(labels, choice) { _, which -> choice = which }
             .setNegativeButton("Batal", null)
-            .setPositiveButton("Mulai") { _, _ ->
+            .setPositiveButton("Bersiap") { _, _ ->
                 selectedPrayer = prayers[choice]
-                target = prayerTargets[selectedPrayer] ?: 4
+                target = prayerTargets[selectedPrayer] ?: 2
                 sujud = 0
                 prayerMode = true
-                buildPrayerUi()
-                render(false)
-            }
-            .show()
+                showPreparationCountdown()
+            }.show()
     }
+
+    private fun showPreparationCountdown() {
+        timerRunnable?.let { handler.removeCallbacks(it) }
+        var remaining = 10
+        val label = text("$selectedPrayer\n\nBersiap untuk sholat\n\n$remaining", 30f, Color.WHITE, true)
+        val screen = FrameLayout(this).apply {
+            setBackgroundColor(dark)
+            addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        setContentView(screen)
+        val tick = object : Runnable {
+            override fun run() {
+                remaining--
+                if (remaining <= 0) {
+                    buildPrayerUi()
+                    startStopwatch()
+                    render(false)
+                } else {
+                    label.text = "$selectedPrayer\n\nBersiap untuk sholat\n\n$remaining"
+                    handler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        countdownRunnable = tick
+        handler.postDelayed(tick, 1000L)
+    }
+    private fun finishPrayerSession() {
+        if (sessionSaved) return
+        sessionSaved = true
+        timerRunnable?.let { handler.removeCallbacks(it) }
+        timerRunnable = null
+        val ended = System.currentTimeMillis()
+        val records = try { JSONArray(prefs.getString("prayer_records", "[]")) } catch (_: Exception) { JSONArray() }
+        records.put(JSONObject().apply {
+            put("name", selectedPrayer)
+            put("start", sessionStartMillis)
+            put("end", ended)
+            put("date", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(sessionStartMillis)))
+        })
+        prefs.edit().putString("prayer_records", records.toString()).apply()
+        if (selectedPrayer in farduPrayers) {
+            val edit = prefs.edit()
+            if (prefs.getString("prayer_date", "") != today()) farduPrayers.forEach { edit.putBoolean("done_$it", false) }
+            edit.putString("prayer_date", today()).putBoolean("done_$selectedPrayer", true).apply()
+            addToday(1)
+            tvPrayerChecklist?.text = checklistText()
+        }
+        timerText?.text = "Durasi: ${durationText(ended - sessionStartMillis)}"
+    }
+
+    private fun durationText(ms: Long): String {
+        val seconds = (ms / 1000L).coerceAtLeast(0L)
+        return String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+    }
+
+    private fun startStopwatch() {
+        sessionStartMillis = System.currentTimeMillis()
+        sessionSaved = false
+        val tick = object : Runnable {
+            override fun run() {
+                if (!sessionSaved) {
+                    timerText?.text = "Durasi: ${durationText(System.currentTimeMillis() - sessionStartMillis)}"
+                    handler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        timerRunnable = tick
+        handler.post(tick)
+    }
+
+    private fun showPrayerCalendar() {
+        val cal = Calendar.getInstance()
+        DatePickerDialog(this, { _, year, month, day ->
+            val date = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day)
+            val records = try { JSONArray(prefs.getString("prayer_records", "[]")) } catch (_: Exception) { JSONArray() }
+            val rows = mutableListOf<String>()
+            for (i in 0 until records.length()) {
+                val item = records.optJSONObject(i) ?: continue
+                if (item.optString("date") == date) {
+                    val start = item.optLong("start")
+                    val end = item.optLong("end")
+                    val startLabel = SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(start))
+                    val endLabel = SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(end))
+                    rows.add("${item.optString("name")}  ·  ${startLabel}–${endLabel}  ·  ${durationText(end - start)}")
+                }
+            }
+            val message = if (rows.isEmpty()) "Belum ada catatan sholat pada tanggal ini." else rows.joinToString("\n\n")
+            AlertDialog.Builder(this).setTitle("Laporan sholat · ${day}/${month + 1}/${year}")
+                .setMessage(message).setPositiveButton("Tutup", null).show()
+        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
+    }
+
 
     private fun addToday(delta: Int) {
         prefs.edit()
@@ -305,6 +410,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val btnStartPrayer = pill("Pilih Sholat & Mulai") { showPrayerPicker() }
         stylePill(btnStartPrayer, true)
         root.addView(btnStartPrayer, lp(wrap, wrap, 12))
+        val calendarButton = pill("Kalender & Laporan") { showPrayerCalendar() }
+        stylePill(calendarButton, false)
+        root.addView(calendarButton, lp(wrap, wrap, 10))
 
         root.addView(
             text(
@@ -423,6 +531,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         actions.addView(calibrate, lp(wrap, wrap, 0, 4))
         actions.addView(start, lp(wrap, wrap, 0, 4))
         right.addView(actions, lp(wrap, wrap, 8))
+        val calendarButton = pill("Kalender & Laporan") { showPrayerCalendar() }
+        stylePill(calendarButton, false)
+        right.addView(calendarButton, lp(wrap, wrap, 5))
         right.addView(
             text("Letakkan HP di samping kiri area dahi, layar menghadap atas.", 11f, muted),
             lp(match, wrap, 5, 8)
@@ -431,28 +542,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun buildPrayerUi() {
-        prayerCounter = text("0 / $target", 92f, Color.WHITE, true)
+        prayerCounter = text("0 / $target", 88f, Color.WHITE, true)
+        timerText = text("Durasi: 00:00:00", 24f, gold, true)
+        val title = text(selectedPrayer, 22f, muted)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            addView(title, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)))
+            addView(prayerCounter, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(180)))
+            addView(timerText, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(70)))
+            addView(text("Selesaikan sholat dengan tenang", 14f, muted), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))
+        }
         val screen = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#062218"))
-            addView(
-                prayerCounter,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
+            setBackgroundColor(dark)
+            addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             setOnClickListener {
                 if (finished) {
                     prayerMode = false
                     prayerCounter = null
+                    timerText = null
+                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
                     buildUi()
                     render(false)
                 }
             }
         }
-        window.decorView.systemUiVisibility =
-            (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         setContentView(screen)
     }
 
@@ -488,7 +604,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun render(animate: Boolean) {
         if (prayerMode) {
             prayerCounter?.text = "${(sujud / 2).coerceAtMost(target)} / $target"
-            if (finished) completeSelectedPrayer()
+            if (finished) finishPrayerSession()
             if (finished) prayerCounter?.setOnClickListener {
                 prayerMode = false
                 prayerCounter = null
@@ -568,6 +684,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             render(true)
         }
         isNear = near
+    }
+
+    override fun onDestroy() {
+        timerRunnable?.let { handler.removeCallbacks(it) }
+        countdownRunnable?.let { handler.removeCallbacks(it) }
+        super.onDestroy()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
