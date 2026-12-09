@@ -2,6 +2,7 @@ package com.afif.rakaat
 
 import android.animation.ValueAnimator
 import android.content.Context
+import androidx.appcompat.app.AlertDialog
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -80,6 +81,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var tvMessage: TextView
     private lateinit var tvToday: TextView
     private lateinit var btnReset: TextView
+    private var calibrationStatus: TextView? = null
     private val chips = mutableMapOf<Int, TextView>()
 
     private val gold = Color.parseColor("#F4C95D")
@@ -244,6 +246,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         btnRow.addView(btnReset, lp(wrap, wrap, 0, 6))
         root.addView(btnRow, lp(wrap, wrap, 20))
 
+        val btnCalibration = pill("Tes Sensor") { showCalibration() }
+        stylePill(btnCalibration, true)
+        root.addView(btnCalibration, lp(wrap, wrap, 12))
+
         root.addView(
             text(
                 "Taruh HP di sebelah kiri tempat dahi saat sujud, layar menghadap atas.",
@@ -262,6 +268,27 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             addView(root, ViewGroup.LayoutParams(match, match))
         }
         setContentView(scroll)
+    }
+
+    private fun showCalibration() {
+        val info = text("Dekatkan telapak tangan perlahan ke bagian atas layar, tepat di area sensor. Jangan menekan layar.", 16f, Color.WHITE)
+        info.gravity = Gravity.CENTER
+        info.setPadding(dp(20), dp(20), dp(20), dp(20))
+        calibrationStatus = info
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Kalibrasi Sensor Proximity")
+            .setView(info)
+            .setPositiveButton("Selesai", null)
+            .create()
+        dialog.setOnDismissListener { calibrationStatus = null }
+        dialog.show()
+        updateCalibrationStatus(null)
+    }
+
+    private fun updateCalibrationStatus(value: Float?) {
+        val maxRange = proximity?.maximumRange ?: 0f
+        val status = if (value == null) "Belum menerima data sensor" else if (value < maxRange) "TERDETEKSI DEKAT" else "TERDETEKSI JAUH"
+        calibrationStatus?.text = "Dekatkan tangan ke area sensor di bagian atas layar. Jauhkan dan dekatkan beberapa kali.\n\n$status\nNilai: ${value?.toString() ?: "—"}\nJangkauan maksimum: $maxRange\n\nJika status berubah, sensor merespons."
     }
 
     private fun messageFor(): String {
@@ -322,7 +349,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent) {
         val maxRange = proximity?.maximumRange ?: 5f
-        val near = event.values[0] < maxRange
+        val sensorValue = event.values[0]
+        updateCalibrationStatus(sensorValue)
+        val near = sensorValue < maxRange
         val now = System.currentTimeMillis()
 
         // 1 sujud = status berubah dari jauh -> dekat
