@@ -85,7 +85,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var tvTarget: TextView
     private lateinit var tvDots: TextView
     private lateinit var tvMessage: TextView
-    private lateinit var tvToday: TextView
     private lateinit var btnReset: TextView
     private var calibrationStatus: TextView? = null
     private val chips = mutableMapOf<Int, TextView>()
@@ -133,7 +132,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .apply()
         addToday(1)
         tvPrayerChecklist?.text = checklistText()
-        tvToday.text = "Hari ini: ${todayCount()} sholat tuntas ✨"
     }
 
     private fun showPrayerPicker() {
@@ -276,8 +274,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvMessage.minLines = 3
         root.addView(tvMessage, lp(match, wrap, 8, 12))
 
-        tvToday = text("", 14f, gold)
-        root.addView(tvToday, lp(wrap, wrap, 8))
         tvPrayerChecklist = text(checklistText(), 13f, muted)
         root.addView(tvPrayerChecklist!!, lp(match, wrap, 8, 4))
 
@@ -392,8 +388,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvMessage = text("", 15f, Color.WHITE)
         tvMessage.minLines = 2
         right.addView(tvMessage, lp(match, wrap, 2, 8))
-        tvToday = text("", 13f, gold)
-        right.addView(tvToday, lp(wrap, wrap, 4))
         tvPrayerChecklist = text(checklistText(), 12f, muted)
         right.addView(tvPrayerChecklist!!, lp(match, wrap, 5, 4))
 
@@ -515,7 +509,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else -> "●  ●"
         }
         tvMessage.text = messageFor()
-        tvToday.text = "Hari ini: ${todayCount()} sholat tuntas ✨"
         tvPrayerChecklist?.text = checklistText()
         btnReset.text = if (finished) "Mulai lagi" else "Reset"
 
