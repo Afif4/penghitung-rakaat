@@ -677,7 +677,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             lastCountTime = now
             sujud++
             if (finished) {
-                addToday(1)
+                if (!prayerMode) addToday(1)
                 buzzFinish()
             } else if (sujud % 2 == 0) {
                 buzz(120)
