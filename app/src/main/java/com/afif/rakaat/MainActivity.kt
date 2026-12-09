@@ -73,6 +73,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var target = 4
     private var isNear = false
     private var lastCountTime = 0L
+    private var prayerMode = false
+    private var prayerCounter: TextView? = null
 
     private lateinit var ring: RingView
     private lateinit var tvRakaat: TextView
@@ -173,6 +175,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         LinearLayout.LayoutParams(w, h).apply { setMargins(dp(side), dp(top), dp(side), 0) }
 
     private fun buildUi() {
+        if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            buildLandscapeUi()
+            return
+        }
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
         val match = ViewGroup.LayoutParams.MATCH_PARENT
 
@@ -270,6 +276,140 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setContentView(scroll)
     }
 
+
+    private fun buildLandscapeUi() {
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.parseColor("#0B3D2E"), Color.parseColor("#062218"))
+        )
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setBackground(background)
+        }
+        val left = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        val right = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(14), 0, dp(8), 0)
+        }
+        root.addView(left, LinearLayout.LayoutParams(0, match, 5f))
+        root.addView(right, LinearLayout.LayoutParams(0, match, 6f))
+
+        left.addView(text("بِسْمِ اللَّهِ", 24f, gold), lp(wrap, wrap))
+        left.addView(text("Pilih jumlah rakaat", 13f, muted), lp(wrap, wrap, 2))
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        for (n in listOf(2, 3, 4)) {
+            val chip = pill("$n rakaat") {
+                target = n
+                sujud = 0
+                render(true)
+            }
+            chips[n] = chip
+            chipRow.addView(chip, lp(wrap, wrap, 0, 4))
+        }
+        left.addView(chipRow, lp(wrap, wrap, 6))
+
+        val frame = FrameLayout(this)
+        ring = RingView(this, dp(10).toFloat())
+        frame.addView(ring, FrameLayout.LayoutParams(match, match))
+        val center = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        tvRakaat = text("0", 64f, Color.WHITE, true)
+        tvTarget = text("", 13f, muted)
+        center.addView(tvRakaat, lp(wrap, wrap))
+        center.addView(tvTarget, lp(wrap, wrap))
+        frame.addView(center, FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER))
+        left.addView(frame, lp(dp(190), dp(190), 4))
+
+        tvDots = text("○  ○", 24f, gold)
+        right.addView(tvDots, lp(wrap, wrap))
+        tvMessage = text("", 15f, Color.WHITE)
+        tvMessage.minLines = 2
+        right.addView(tvMessage, lp(match, wrap, 2, 8))
+        tvToday = text("", 13f, gold)
+        right.addView(tvToday, lp(wrap, wrap, 4))
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val undo = pill("-1 Sujud") {
+            if (sujud > 0) {
+                if (finished) addToday(-1)
+                sujud--
+                render(true)
+            }
+        }
+        stylePill(undo, false)
+        btnReset = pill("Reset") {
+            sujud = 0
+            render(true)
+        }
+        stylePill(btnReset, false)
+        controls.addView(undo, lp(wrap, wrap, 0, 4))
+        controls.addView(btnReset, lp(wrap, wrap, 0, 4))
+        right.addView(controls, lp(wrap, wrap, 6))
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val calibrate = pill("Tes Sensor") { showCalibration() }
+        stylePill(calibrate, true)
+        val start = pill("Mulai Sholat") {
+            prayerMode = true
+            buildPrayerUi()
+            render(false)
+        }
+        stylePill(start, true)
+        actions.addView(calibrate, lp(wrap, wrap, 0, 4))
+        actions.addView(start, lp(wrap, wrap, 0, 4))
+        right.addView(actions, lp(wrap, wrap, 8))
+        right.addView(
+            text("Letakkan HP di samping kiri area dahi, layar menghadap atas.", 11f, muted),
+            lp(match, wrap, 5, 8)
+        )
+        setContentView(root)
+    }
+
+    private fun buildPrayerUi() {
+        prayerCounter = text("0 / $target", 92f, Color.WHITE, true)
+        val screen = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#062218"))
+            addView(
+                prayerCounter,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            setOnClickListener {
+                if (finished) {
+                    prayerMode = false
+                    prayerCounter = null
+                    buildUi()
+                    render(false)
+                }
+            }
+        }
+        window.decorView.systemUiVisibility =
+            (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+        setContentView(screen)
+    }
+
     private fun showCalibration() {
         val info = text("Dekatkan telapak tangan perlahan ke bagian atas layar, tepat di area sensor. Jangan menekan layar.", 16f, Color.WHITE)
         info.gravity = Gravity.CENTER
@@ -300,6 +440,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun render(animate: Boolean) {
+        if (prayerMode) {
+            prayerCounter?.text = "${(sujud / 2).coerceAtMost(target)} / $target"
+            if (finished) prayerCounter?.setOnClickListener {
+                prayerMode = false
+                prayerCounter = null
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+                buildUi()
+                render(false)
+            }
+            return
+        }
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
         for ((n, chip) in chips) stylePill(chip, n == target)
 
         tvRakaat.text = (sujud / 2).toString()
