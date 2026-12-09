@@ -124,8 +124,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun completeSelectedPrayer() {
         if (prayerDone(selectedPrayer)) return
-        prefs.edit()
-            .putString("prayer_date", today())
+        val edit = prefs.edit()
+        if (prefs.getString("prayer_date", "") != today()) {
+            prayers.forEach { edit.putBoolean("done_$it", false) }
+        }
+        edit.putString("prayer_date", today())
             .putBoolean("done_$selectedPrayer", true)
             .apply()
         addToday(1)
@@ -491,7 +494,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun render(animate: Boolean) {
         if (prayerMode) {
-            prayerCounter?.text = "${(sujud / 2).coerceAtMost(target)} / $target
+            prayerCounter?.text = "${(sujud / 2).coerceAtMost(target)} / $target"
             if (finished) completeSelectedPrayer()
             if (finished) prayerCounter?.setOnClickListener {
                 prayerMode = false
