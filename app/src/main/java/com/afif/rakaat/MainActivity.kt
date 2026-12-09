@@ -75,6 +75,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var lastCountTime = 0L
     private var prayerMode = false
     private var prayerCounter: TextView? = null
+    private var selectedPrayer = "Subuh"
+    private var tvPrayerChecklist: TextView? = null
+    private val prayers = listOf("Subuh", "Zuhur", "Asar", "Magrib", "Isya")
+    private val prayerTargets = mapOf("Subuh" to 2, "Zuhur" to 4, "Asar" to 4, "Magrib" to 3, "Isya" to 4)
 
     private lateinit var ring: RingView
     private lateinit var tvRakaat: TextView
@@ -108,6 +112,48 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun todayCount(): Int =
         if (prefs.getString("date", "") == today()) prefs.getInt("count", 0) else 0
+
+    private fun prayerDone(name: String): Boolean {
+        if (prefs.getString("prayer_date", "") != today()) return false
+        return prefs.getBoolean("done_$name", false)
+    }
+
+    private fun checklistText(): String = prayers.joinToString("   ") { name ->
+        (if (prayerDone(name)) "✓ " else "○ ") + name
+    }
+
+    private fun completeSelectedPrayer() {
+        if (prayerDone(selectedPrayer)) return
+        prefs.edit()
+            .putString("prayer_date", today())
+            .putBoolean("done_$selectedPrayer", true)
+            .apply()
+        addToday(1)
+        tvPrayerChecklist?.text = checklistText()
+        tvToday.text = "Hari ini: ${todayCount()} sholat tuntas ✨"
+        tvPrayerChecklist?.text = checklistText()
+    }
+
+    private fun showPrayerPicker() {
+        val labels = prayers.map { name ->
+            "${name} — ${prayerTargets[name]} rakaat" +
+                if (prayerDone(name)) "  ✓ selesai" else ""
+        }.toTypedArray()
+        var choice = prayers.indexOf(selectedPrayer).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Pilih sholat")
+            .setSingleChoiceItems(labels, choice) { _, which -> choice = which }
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Mulai") { _, _ ->
+                selectedPrayer = prayers[choice]
+                target = prayerTargets[selectedPrayer] ?: 4
+                sujud = 0
+                prayerMode = true
+                buildPrayerUi()
+                render(false)
+            }
+            .show()
+    }
 
     private fun addToday(delta: Int) {
         prefs.edit()
@@ -230,6 +276,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         tvToday = text("", 14f, gold)
         root.addView(tvToday, lp(wrap, wrap, 8))
+        tvPrayerChecklist = text(checklistText(), 13f, muted)
+        root.addView(tvPrayerChecklist!!, lp(match, wrap, 8, 4))
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -256,11 +304,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         stylePill(btnCalibration, true)
         root.addView(btnCalibration, lp(wrap, wrap, 12))
 
-        val btnStartPrayer = pill("Mulai Sholat") {
-            prayerMode = true
-            buildPrayerUi()
-            render(false)
-        }
+        val btnStartPrayer = pill("Pilih Sholat & Mulai") { showPrayerPicker() }
         stylePill(btnStartPrayer, true)
         root.addView(btnStartPrayer, lp(wrap, wrap, 12))
 
@@ -348,6 +392,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         right.addView(tvMessage, lp(match, wrap, 2, 8))
         tvToday = text("", 13f, gold)
         right.addView(tvToday, lp(wrap, wrap, 4))
+        tvPrayerChecklist = text(checklistText(), 12f, muted)
+        right.addView(tvPrayerChecklist!!, lp(match, wrap, 5, 4))
 
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -376,11 +422,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val calibrate = pill("Tes Sensor") { showCalibration() }
         stylePill(calibrate, true)
-        val start = pill("Mulai Sholat") {
-            prayerMode = true
-            buildPrayerUi()
-            render(false)
-        }
+        val start = pill("Pilih Sholat") { showPrayerPicker() }
         stylePill(start, true)
         actions.addView(calibrate, lp(wrap, wrap, 0, 4))
         actions.addView(start, lp(wrap, wrap, 0, 4))
@@ -449,7 +491,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun render(animate: Boolean) {
         if (prayerMode) {
-            prayerCounter?.text = "${(sujud / 2).coerceAtMost(target)} / $target"
+            prayerCounter?.text = "${(sujud / 2).coerceAtMost(target)} / $target
+            if (finished) completeSelectedPrayer()
             if (finished) prayerCounter?.setOnClickListener {
                 prayerMode = false
                 prayerCounter = null
