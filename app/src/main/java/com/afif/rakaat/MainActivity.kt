@@ -134,7 +134,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         addToday(1)
         tvPrayerChecklist?.text = checklistText()
         tvToday.text = "Hari ini: ${todayCount()} sholat tuntas ✨"
-        tvPrayerChecklist?.text = checklistText()
     }
 
     private fun showPrayerPicker() {
@@ -517,6 +516,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         tvMessage.text = messageFor()
         tvToday.text = "Hari ini: ${todayCount()} sholat tuntas ✨"
+        tvPrayerChecklist?.text = checklistText()
         btnReset.text = if (finished) "Mulai lagi" else "Reset"
 
         val to = (sujud.toFloat() / (target * 2)).coerceIn(0f, 1f)
