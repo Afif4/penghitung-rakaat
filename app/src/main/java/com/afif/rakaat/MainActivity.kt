@@ -1,0 +1,346 @@
+package com.afif.rakaat
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class RingView(context: Context, private val stroke: Float) : View(context) {
+
+    var progress = 0f
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = stroke
+        color = Color.parseColor("#1F5A46")
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = stroke
+        color = Color.parseColor("#F4C95D")
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        val pad = stroke
+        rect.set(pad, pad, width - pad, height - pad)
+        canvas.drawArc(rect, 0f, 360f, false, track)
+        if (progress > 0f) {
+            canvas.drawArc(rect, -90f, 360f * progress, false, bar)
+        }
+    }
+}
+
+class MainActivity : AppCompatActivity(), SensorEventListener {
+
+    private lateinit var sensorManager: SensorManager
+    private var proximity: Sensor? = null
+    private var vibrator: Vibrator? = null
+
+    private var sujud = 0
+    private var target = 4
+    private var isNear = false
+    private var lastCountTime = 0L
+
+    private lateinit var ring: RingView
+    private lateinit var tvRakaat: TextView
+    private lateinit var tvTarget: TextView
+    private lateinit var tvDots: TextView
+    private lateinit var tvMessage: TextView
+    private lateinit var tvToday: TextView
+    private lateinit var btnReset: TextView
+    private val chips = mutableMapOf<Int, TextView>()
+
+    private val gold = Color.parseColor("#F4C95D")
+    private val dark = Color.parseColor("#062218")
+    private val muted = Color.parseColor("#A8CFC0")
+
+    private val finished: Boolean
+        get() = sujud >= target * 2
+
+    private val rakaatMsgs = listOf(
+        "Satu rakaat selesai. Pelan-pelan, nikmati setiap gerakannya 🌿",
+        "Dua rakaat. Hatimu makin hadir, lanjutkan ✨",
+        "Tiga rakaat. Tinggal sedikit lagi 🤍"
+    )
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private val prefs by lazy { getSharedPreferences("rakaat", MODE_PRIVATE) }
+
+    private fun today(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private fun todayCount(): Int =
+        if (prefs.getString("date", "") == today()) prefs.getInt("count", 0) else 0
+
+    private fun addToday(delta: Int) {
+        prefs.edit()
+            .putString("date", today())
+            .putInt("count", maxOf(0, todayCount() + delta))
+            .apply()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.attributes = window.attributes.also { it.screenBrightness = 0.25f }
+
+        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+        proximity = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+        vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator
+
+        buildUi()
+        render(false)
+
+        if (proximity == null) {
+            Toast.makeText(this, "HP ini tidak punya sensor proximity", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun roundBg(color: Int, radius: Int) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
+        setColor(color)
+    }
+
+    private fun text(
+        value: String,
+        size: Float,
+        color: Int,
+        bold: Boolean = false
+    ) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER
+        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+
+    private fun pill(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 15f
+        gravity = Gravity.CENTER
+        setPadding(dp(18), dp(10), dp(18), dp(10))
+        setOnClickListener { onClick() }
+    }
+
+    private fun stylePill(tv: TextView, selected: Boolean) {
+        if (selected) {
+            tv.background = roundBg(gold, 22)
+            tv.setTextColor(dark)
+        } else {
+            tv.background = roundBg(Color.parseColor("#1F5A46"), 22)
+            tv.setTextColor(Color.WHITE)
+        }
+    }
+
+    private fun lp(w: Int, h: Int, top: Int = 0, side: Int = 0) =
+        LinearLayout.LayoutParams(w, h).apply { setMargins(dp(side), dp(top), dp(side), 0) }
+
+    private fun buildUi() {
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(32), dp(20), dp(24))
+        }
+
+        root.addView(text("بِسْمِ اللَّهِ", 30f, gold), lp(wrap, wrap))
+        root.addView(text("Pilih jumlah rakaat", 14f, muted), lp(wrap, wrap, 12))
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        for (n in listOf(2, 3, 4)) {
+            val chip = pill("$n rakaat") {
+                target = n
+                sujud = 0
+                render(true)
+            }
+            chips[n] = chip
+            chipRow.addView(chip, lp(wrap, wrap, 0, 6))
+        }
+        root.addView(chipRow, lp(wrap, wrap, 10))
+
+        val frame = FrameLayout(this)
+        ring = RingView(this, dp(14).toFloat())
+        frame.addView(ring, FrameLayout.LayoutParams(match, match))
+
+        val center = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        tvRakaat = text("0", 88f, Color.WHITE, true)
+        tvTarget = text("", 15f, muted)
+        center.addView(tvRakaat, lp(wrap, wrap))
+        center.addView(tvTarget, lp(wrap, wrap))
+        frame.addView(center, FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER))
+        root.addView(frame, lp(dp(280), dp(280), 24))
+
+        tvDots = text("○  ○", 30f, gold)
+        root.addView(tvDots, lp(wrap, wrap, 16))
+
+        tvMessage = text("", 17f, Color.WHITE)
+        tvMessage.minLines = 3
+        root.addView(tvMessage, lp(match, wrap, 8, 12))
+
+        tvToday = text("", 14f, gold)
+        root.addView(tvToday, lp(wrap, wrap, 8))
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val btnUndo = pill("-1 Sujud") {
+            if (sujud > 0) {
+                if (finished) addToday(-1)
+                sujud--
+                render(true)
+            }
+        }
+        stylePill(btnUndo, false)
+        btnReset = pill("Reset") {
+            sujud = 0
+            render(true)
+        }
+        stylePill(btnReset, false)
+        btnRow.addView(btnUndo, lp(wrap, wrap, 0, 6))
+        btnRow.addView(btnReset, lp(wrap, wrap, 0, 6))
+        root.addView(btnRow, lp(wrap, wrap, 20))
+
+        root.addView(
+            text(
+                "Taruh HP di sebelah kiri tempat dahi saat sujud, layar menghadap atas.",
+                12f,
+                muted
+            ),
+            lp(match, wrap, 20, 16)
+        )
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#0B3D2E"), Color.parseColor("#062218"))
+            )
+            addView(root, ViewGroup.LayoutParams(match, match))
+        }
+        setContentView(scroll)
+    }
+
+    private fun messageFor(): String {
+        if (finished) return "Alhamdulillah, sholat selesai!\nSemoga diterima 🤲"
+        if (sujud == 0) return "Bismillah. Tenangkan hati,\nmulai sholatmu 🌙"
+        if (sujud % 2 == 1) return "Sujud adalah saat paling dekat dengan Allah.\nPerbanyak doa 🤍"
+        val r = sujud / 2
+        return rakaatMsgs[(r - 1) % rakaatMsgs.size] + "\nSisa ${target - r} rakaat"
+    }
+
+    private fun render(animate: Boolean) {
+        for ((n, chip) in chips) stylePill(chip, n == target)
+
+        tvRakaat.text = (sujud / 2).toString()
+        tvTarget.text = "dari $target rakaat"
+        tvDots.text = when {
+            sujud == 0 -> "○  ○"
+            sujud % 2 == 1 -> "●  ○"
+            else -> "●  ●"
+        }
+        tvMessage.text = messageFor()
+        tvToday.text = "Hari ini: ${todayCount()} sholat tuntas ✨"
+        btnReset.text = if (finished) "Mulai lagi" else "Reset"
+
+        val to = (sujud.toFloat() / (target * 2)).coerceIn(0f, 1f)
+        if (animate) {
+            ValueAnimator.ofFloat(ring.progress, to).apply {
+                duration = 400
+                addUpdateListener { ring.progress = it.animatedValue as Float }
+                start()
+            }
+        } else {
+            ring.progress = to
+        }
+    }
+
+    private fun buzz(ms: Long) {
+        vibrator?.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+
+    private fun buzzFinish() {
+        vibrator?.vibrate(
+            VibrationEffect.createWaveform(longArrayOf(0, 120, 80, 120, 80, 350), -1)
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        proximity?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        sensorManager.unregisterListener(this)
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val maxRange = proximity?.maximumRange ?: 5f
+        val near = event.values[0] < maxRange
+        val now = System.currentTimeMillis()
+
+        // 1 sujud = status berubah dari jauh -> dekat
+        if (near && !isNear && now - lastCountTime > 800 && !finished) {
+            lastCountTime = now
+            sujud++
+            if (finished) {
+                addToday(1)
+                buzzFinish()
+            } else if (sujud % 2 == 0) {
+                buzz(120)
+            } else {
+                buzz(40)
+            }
+            render(true)
+        }
+        isNear = near
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+}
