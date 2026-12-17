@@ -410,6 +410,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         stylePill(btnCalibration, true)
         root.addView(btnCalibration, lp(wrap, wrap, 12))
 
+        val cameraExperiment = pill("Eksperimen Kamera Depan") { openCameraExperiment() }
+        stylePill(cameraExperiment, false)
+        root.addView(cameraExperiment, lp(wrap, wrap, 10))
+
         val btnStartPrayer = pill("Pilih Sholat & Mulai") { showPrayerPicker() }
         stylePill(btnStartPrayer, true)
         root.addView(btnStartPrayer, lp(wrap, wrap, 12))
@@ -529,8 +533,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         val calibrate = pill("Tes Sensor") { showCalibration() }
         stylePill(calibrate, true)
+        val cameraExperiment = pill("Tes Kamera") { openCameraExperiment() }
+        stylePill(cameraExperiment, false)
         val start = pill("Pilih Sholat") { showPrayerPicker() }
         stylePill(start, true)
+        actions.addView(cameraExperiment, lp(wrap, wrap, 0, 4))
         actions.addView(calibrate, lp(wrap, wrap, 0, 4))
         actions.addView(start, lp(wrap, wrap, 0, 4))
         right.addView(actions, lp(wrap, wrap, 8))
@@ -573,6 +580,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         setContentView(screen)
+    }
+
+    private fun openCameraExperiment() {
+        startActivity(android.content.Intent(this, CameraExperimentActivity::class.java))
     }
 
     private fun showCalibration() {
