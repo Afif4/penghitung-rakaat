@@ -79,10 +79,11 @@ class CameraExperimentActivity : AppCompatActivity() {
             setBackgroundColor(0x99000000.toInt())
         }
 
+        val poseOverlayView: View = overlay
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(previewView, FrameLayout.LayoutParams(-1, -1))
-            addView(overlay, FrameLayout.LayoutParams(-1, -1))
+            addView(poseOverlayView, FrameLayout.LayoutParams(-1, -1))
         }
 
         val top = TextView(this).apply {
