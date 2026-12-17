@@ -56,7 +56,7 @@ class CameraExperimentActivity : AppCompatActivity() {
             scaleType = PreviewView.ScaleType.FIT_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
-        overlay = PoseOverlayView()
+        overlay = PoseOverlayView(this)
         status = TextView(this).apply {
             text = "Menyiapkan kamera depan…"
             textSize = 15f
@@ -146,12 +146,12 @@ class CameraExperimentActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (::cameraExecutor.isInitialized) cameraExecutor.shutdown()
-        if (::detector.isInitialized) detector.close()
+        detector.close()
         super.onDestroy()
     }
 }
 
-private class PoseOverlayView : View {
+private class PoseOverlayView(context: android.content.Context) : View(context) {
     private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(244, 201, 93)
         style = Paint.Style.FILL
