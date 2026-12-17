@@ -146,7 +146,7 @@ class CameraExperimentActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (::cameraExecutor.isInitialized) cameraExecutor.shutdown()
-        if (::detector.isInitialized) detector.close()
+        detector.close()
         super.onDestroy()
     }
 }
