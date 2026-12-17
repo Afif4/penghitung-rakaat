@@ -146,7 +146,7 @@ class CameraExperimentActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (::cameraExecutor.isInitialized) cameraExecutor.shutdown()
-        detector.close()
+        if (::detector.isInitialized) detector.close()
         super.onDestroy()
     }
 }
@@ -163,10 +163,6 @@ private class PoseOverlayView(context: android.content.Context) : View(context) 
     }
     @Volatile private var points: List<Pair<Float, Float>> = emptyList()
     @Volatile private var connections: List<Pair<Int, Int>> = emptyList()
-
-    constructor() : super(null)
-
-    constructor(context: android.content.Context) : super(context)
 
     fun setPose(pose: Pose) {
         val landmarks = pose.allPoseLandmarks
