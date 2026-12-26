@@ -25,7 +25,8 @@ import java.util.UUID
 class BleRemote(
     private val context: Context,
     private val onClick: () -> Unit,
-    private val onStatus: (String) -> Unit
+    private val onStatus: (String) -> Unit,
+    private val onDebugEvent: ((String) -> Unit)? = null
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val adapter: BluetoothAdapter? =
@@ -137,8 +138,11 @@ class BleRemote(
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             pending.clear()
             var count = 0
+            val report = StringBuilder()
             for (service in g.services) {
+                report.append("\\nSERVICE ${service.uuid}")
                 for (c in service.characteristics) {
+                    report.append("\\n  CHAR ${c.uuid} [props=${c.properties}]")
                     if (c.uuid in ignored) continue
                     val notify = c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
                     val indicate = c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
@@ -152,7 +156,7 @@ class BleRemote(
                 }
             }
             main.post {
-                onStatus(if (count > 0) "Siap. Klik cincin untuk menambah hitungan." else "Perangkat tidak punya karakteristik notifikasi.")
+                onStatus("Kandidat notifikasi: $count" + if (report.isEmpty()) "\\nTidak ada karakteristik GATT." else report.toString())
             }
             writeNext(g)
         }
@@ -168,7 +172,9 @@ class BleRemote(
             characteristic: BluetoothGattCharacteristic
         ) {
             if (characteristic.uuid !in ignored) {
-                main.post { onClick() }
+                val bytes = characteristic.value ?: byteArrayOf()
+                val detail = "UUID ${characteristic.uuid}\\nDATA " + bytes.joinToString(" ") { "%02X".format(it) }
+                main.post { onDebugEvent?.invoke(detail); onClick() }
             }
         }
 
@@ -178,8 +184,9 @@ class BleRemote(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            if (characteristic.uuid !in ignored && value.isNotEmpty()) {
-                main.post { onClick() }
+            if (characteristic.uuid !in ignored) {
+                val detail = "UUID ${characteristic.uuid}\\nDATA " + value.joinToString(" ") { "%02X".format(it) }
+                main.post { onDebugEvent?.invoke(detail); if (value.isNotEmpty()) onClick() }
             }
         }
     }
