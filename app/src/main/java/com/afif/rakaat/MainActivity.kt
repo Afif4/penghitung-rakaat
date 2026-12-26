@@ -34,6 +34,15 @@ import java.util.Locale
 import java.util.Calendar
 import org.json.JSONArray
 import org.json.JSONObject
+import android.content.res.Configuration
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import android.os.SystemClock
+import android.view.KeyEvent
+import androidx.activity.OnBackPressedCallback
 
 class RingView(context: Context, private val stroke: Float) : View(context) {
 
@@ -69,6 +78,9 @@ class RingView(context: Context, private val stroke: Float) : View(context) {
     }
 }
 
+/** Sumber pemicu hitungan. BLE_REMOTE disiapkan untuk smart ring / smartwatch (belum diaktifkan). */
+enum class TriggerSource { PROXIMITY, KEY_EVENT, BLE_REMOTE, MANUAL }
+
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
@@ -83,7 +95,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var prayerCounter: TextView? = null
     private var timerText: TextView? = null
     private var sessionStartMillis = 0L
+    private var sessionStartElapsed = 0L
+    private var sessionDurationMs = 0L
     private var sessionSaved = false
+    private var awaitingBaseline = true
+    private var hintText: TextView? = null
+    private var prayerActions: View? = null
     private val handler = Handler(Looper.getMainLooper())
     private var timerRunnable: Runnable? = null
     private var countdownRunnable: Runnable? = null
@@ -121,11 +138,94 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val prefs by lazy { getSharedPreferences("rakaat", MODE_PRIVATE) }
 
+    private var bleRemote: BleRemote? = null
+
+    /** 0 = 1 klik = 1 sujud, 1 = 1 klik = 1 rakaat (hanya untuk tombol fisik / cincin). */
+    private val clickMode: Int get() = prefs.getInt("click_mode", 0)
+
+    private val blePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (result.isNotEmpty() && result.values.all { it }) {
+                startRingScan()
+            } else {
+                Toast.makeText(this, "Izin Bluetooth diperlukan untuk menghubungkan cincin", Toast.LENGTH_LONG).show()
+            }
+        }
+
+    private fun blePermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+    private fun hasBlePermissions() = blePermissions().all {
+        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ring(): BleRemote {
+        bleRemote?.let { return it }
+        val r = BleRemote(
+            this,
+            { onSujudTriggered(TriggerSource.BLE_REMOTE) },
+            { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }
+        )
+        bleRemote = r
+        return r
+    }
+
+    private fun showRingSettings() {
+        val mode = clickMode
+        val saved = prefs.getString("ble_address", null)
+        val items = arrayOf(
+            (if (mode == 0) "● " else "○ ") + "1 klik = 1 sujud",
+            (if (mode == 1) "● " else "○ ") + "1 klik = 1 rakaat",
+            if (saved == null) "Hubungkan cincin / perangkat BLE" else "Hubungkan ulang / ganti perangkat",
+            "Putuskan & lupakan perangkat"
+        )
+        AlertDialog.Builder(this).setTitle("Cincin & Mode Klik")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> prefs.edit().putInt("click_mode", 0).apply()
+                    1 -> prefs.edit().putInt("click_mode", 1).apply()
+                    2 -> if (hasBlePermissions()) startRingScan() else blePermissionLauncher.launch(blePermissions())
+                    3 -> {
+                        bleRemote?.disconnect()
+                        prefs.edit().remove("ble_address").apply()
+                        Toast.makeText(this, "Perangkat dilupakan", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun startRingScan() {
+        val r = ring()
+        if (!r.isEnabled) {
+            Toast.makeText(this, "Nyalakan Bluetooth dulu", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Mencari perangkat 8 detik… klik cincin agar terdeteksi", Toast.LENGTH_LONG).show()
+        r.scan(8000L) { devices ->
+            if (devices.isEmpty()) {
+                Toast.makeText(this, "Tidak ada perangkat ditemukan", Toast.LENGTH_LONG).show()
+            } else {
+                val labels = devices.map { "${it.second}\n${it.first}" }.toTypedArray()
+                AlertDialog.Builder(this).setTitle("Pilih perangkat")
+                    .setItems(labels) { _, which ->
+                        val address = devices[which].first
+                        prefs.edit().putString("ble_address", address).apply()
+                        r.connect(address)
+                    }
+                    .setNegativeButton("Batal", null)
+                    .show()
+            }
+        }
+    }
+
     private fun today(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
-    private fun todayCount(): Int =
-        if (prefs.getString("date", "") == today()) prefs.getInt("count", 0) else 0
+    private fun dateOf(millis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
 
     private fun prayerDone(name: String): Boolean {
         if (name !in farduPrayers || prefs.getString("prayer_date", "") != today()) return false
@@ -134,19 +234,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun checklistText(): String = farduPrayers.joinToString("   ") { name ->
         (if (prayerDone(name)) "✓ " else "○ ") + name
-    }
-
-    private fun completeSelectedPrayer() {
-        if (prayerDone(selectedPrayer)) return
-        val edit = prefs.edit()
-        if (prefs.getString("prayer_date", "") != today()) {
-            prayers.forEach { edit.putBoolean("done_$it", false) }
-        }
-        edit.putString("prayer_date", today())
-            .putBoolean("done_$selectedPrayer", true)
-            .apply()
-        addToday(1)
-        tvPrayerChecklist?.text = checklistText()
     }
 
     private fun showPrayerPicker() {
@@ -158,21 +245,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         AlertDialog.Builder(this).setTitle("Pilih sholat")
             .setSingleChoiceItems(labels, choice) { _, which -> choice = which }
             .setNegativeButton("Batal", null)
-            .setPositiveButton("Bersiap") { _, _ ->
-                selectedPrayer = prayers[choice]
-                target = prayerTargets[selectedPrayer] ?: 2
-                sujud = 0
-                prayerMode = true
-                sessionStartMillis = 0L
-                sessionSaved = false
-                showPreparationCountdown()
-            }.show()
+            .setPositiveButton("Bersiap") { _, _ -> beginPrayer(prayers[choice]) }
+            .show()
+    }
+
+    private fun beginPrayer(name: String) {
+        selectedPrayer = name
+        target = prayerTargets[name] ?: 2
+        sujud = 0
+        prayerMode = true
+        sessionStartMillis = 0L
+        sessionStartElapsed = 0L
+        sessionDurationMs = 0L
+        sessionSaved = false
+        showPreparationCountdown()
+    }
+
+    private fun cancelTimers() {
+        timerRunnable?.let { handler.removeCallbacks(it) }
+        timerRunnable = null
+        countdownRunnable?.let { handler.removeCallbacks(it) }
+        countdownRunnable = null
     }
 
     private fun showPreparationCountdown() {
-        timerRunnable?.let { handler.removeCallbacks(it) }
-        var remaining = 10
-        val label = text("$selectedPrayer\n\nBersiap untuk sholat\n\n$remaining", 30f, Color.WHITE, true)
+        cancelTimers()
+        val endAt = SystemClock.elapsedRealtime() + 10_000L
+        fun labelFor(left: Long) =
+            "$selectedPrayer\n\nBersiap untuk sholat\n\n${(left + 999L) / 1000L}"
+        val label = text(labelFor(10_000L), 30f, Color.WHITE, true)
         val screen = FrameLayout(this).apply {
             setBackgroundColor(dark)
             addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -181,58 +282,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         setContentView(screen)
         val tick = object : Runnable {
             override fun run() {
-                remaining--
-                if (remaining <= 0) {
+                val left = endAt - SystemClock.elapsedRealtime()
+                if (left <= 0L) {
                     countdownRunnable = null
                     buildPrayerUi()
                     startStopwatch()
                     render(false)
                 } else {
-                    label.text = "$selectedPrayer\n\nBersiap untuk sholat\n\n$remaining"
-                    handler.postDelayed(this, 1000L)
+                    label.text = labelFor(left)
+                    handler.postDelayed(this, 200L)
                 }
             }
         }
         countdownRunnable = tick
-        handler.postDelayed(tick, 1000L)
-    }
-    private fun finishPrayerSession() {
-        if (sessionSaved) return
-        sessionSaved = true
-        timerRunnable?.let { handler.removeCallbacks(it) }
-        timerRunnable = null
-        val ended = System.currentTimeMillis()
-        val records = try { JSONArray(prefs.getString("prayer_records", "[]")) } catch (_: Exception) { JSONArray() }
-        records.put(JSONObject().apply {
-            put("name", selectedPrayer)
-            put("start", sessionStartMillis)
-            put("end", ended)
-            put("date", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(sessionStartMillis)))
-        })
-        prefs.edit().putString("prayer_records", records.toString()).apply()
-        if (selectedPrayer in farduPrayers) {
-            val edit = prefs.edit()
-            if (prefs.getString("prayer_date", "") != today()) farduPrayers.forEach { edit.putBoolean("done_$it", false) }
-            edit.putString("prayer_date", today()).putBoolean("done_$selectedPrayer", true).apply()
-            addToday(1)
-            tvPrayerChecklist?.text = checklistText()
-        }
-        timerText?.text = "Durasi: ${durationText(ended - sessionStartMillis)}"
-    }
-
-    private fun durationText(ms: Long): String {
-        val seconds = (ms / 1000L).coerceAtLeast(0L)
-        return String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+        handler.postDelayed(tick, 200L)
     }
 
     private fun startStopwatch() {
         sessionStartMillis = System.currentTimeMillis()
+        sessionStartElapsed = SystemClock.elapsedRealtime()
+        sessionDurationMs = 0L
         sessionSaved = false
         val tick = object : Runnable {
             override fun run() {
                 if (!sessionSaved) {
-                    timerText?.text = "Durasi: ${durationText(System.currentTimeMillis() - sessionStartMillis)}"
-                    handler.postDelayed(this, 1000L)
+                    timerText?.text = "Durasi: ${durationText(SystemClock.elapsedRealtime() - sessionStartElapsed)}"
+                    handler.postDelayed(this, 500L)
                 }
             }
         }
@@ -240,34 +315,105 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         handler.post(tick)
     }
 
+    private fun finishPrayerSession() {
+        if (sessionSaved || sessionStartElapsed == 0L) return
+        sessionSaved = true
+        timerRunnable?.let { handler.removeCallbacks(it) }
+        timerRunnable = null
+        // Durasi memakai jam monoton (tahan perubahan jam sistem); tanggal mengikuti waktu mulai.
+        val duration = (SystemClock.elapsedRealtime() - sessionStartElapsed).coerceAtLeast(0L)
+        sessionDurationMs = duration
+        val records = try { JSONArray(prefs.getString("prayer_records", "[]")) } catch (_: Exception) { JSONArray() }
+        records.put(JSONObject().apply {
+            put("name", selectedPrayer)
+            put("start", sessionStartMillis)
+            put("end", sessionStartMillis + duration)
+            put("dur", duration)
+            put("date", dateOf(sessionStartMillis))
+        })
+        val edit = prefs.edit().putString("prayer_records", records.toString())
+        if (selectedPrayer in farduPrayers) {
+            val d = dateOf(sessionStartMillis)
+            if (prefs.getString("prayer_date", "") != d) farduPrayers.forEach { edit.putBoolean("done_$it", false) }
+            edit.putString("prayer_date", d).putBoolean("done_$selectedPrayer", true)
+        }
+        edit.apply()
+        tvPrayerChecklist?.text = checklistText()
+        timerText?.text = "Durasi: ${durationText(duration)}"
+    }
+
+    private fun durationText(ms: Long): String {
+        val seconds = (ms / 1000L).coerceAtLeast(0L)
+        return String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+    }
+
+    private fun exitPrayer() {
+        cancelTimers()
+        prayerMode = false
+        prayerCounter = null
+        timerText = null
+        hintText = null
+        prayerActions = null
+        sujud = 0
+        sessionStartMillis = 0L
+        sessionStartElapsed = 0L
+        sessionSaved = false
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        buildUi()
+        render(false)
+    }
+
+    private fun confirmCancel() {
+        AlertDialog.Builder(this).setTitle("Batalkan sholat?")
+            .setMessage("Sesi ini tidak akan dicatat di laporan.")
+            .setNegativeButton("Lanjut", null)
+            .setPositiveButton("Batalkan") { _, _ -> exitPrayer() }
+            .show()
+    }
+
+    /** Satu pintu untuk semua pemicu (proximity, tombol fisik, BLE) dengan debounce konsisten. */
+    private fun onSujudTriggered(source: TriggerSource): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val gap = if (source == TriggerSource.PROXIMITY) 800L else 300L
+        if (finished || now - lastCountTime <= gap) return false
+        if (prayerMode && (sessionStartElapsed == 0L || sessionSaved)) return false
+        lastCountTime = now
+        val rakaatStep = source != TriggerSource.PROXIMITY && source != TriggerSource.MANUAL && clickMode == 1
+        sujud = if (rakaatStep) minOf(target * 2, (sujud / 2 + 1) * 2) else sujud + 1
+        if (finished) buzzFinish() else if (sujud % 2 == 0) buzz(120) else buzz(40)
+        render(true)
+        return true
+    }
+
+    private fun onSujudCorrection(source: TriggerSource = TriggerSource.MANUAL): Boolean {
+        if (sujud <= 0 || (prayerMode && (sessionSaved || sessionStartElapsed == 0L))) return false
+        val rakaatStep = source != TriggerSource.MANUAL && clickMode == 1
+        sujud = if (rakaatStep) maxOf(0, ((sujud - 1) / 2) * 2) else sujud - 1
+        render(true)
+        return true
+    }
+
     private fun showPrayerCalendar() {
         val cal = Calendar.getInstance()
         DatePickerDialog(this, { _, year, month, day ->
             val date = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day)
             val records = try { JSONArray(prefs.getString("prayer_records", "[]")) } catch (_: Exception) { JSONArray() }
-            val rows = mutableListOf<String>()
+            val timeFmt = SimpleDateFormat("HH:mm", Locale("id", "ID"))
+            val rows = mutableListOf<Pair<Long, String>>()
             for (i in 0 until records.length()) {
                 val item = records.optJSONObject(i) ?: continue
                 if (item.optString("date") == date) {
                     val start = item.optLong("start")
                     val end = item.optLong("end")
-                    val startLabel = SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(start))
-                    val endLabel = SimpleDateFormat("HH:mm", Locale("id", "ID")).format(Date(end))
-                    rows.add("${item.optString("name")}  ·  ${startLabel}–${endLabel}  ·  ${durationText(end - start)}")
+                    val dur = if (item.has("dur")) item.optLong("dur") else end - start
+                    rows.add(start to "${item.optString("name")}  ·  ${timeFmt.format(Date(start))}–${timeFmt.format(Date(end))}  ·  ${durationText(dur)}")
                 }
             }
-            val message = if (rows.isEmpty()) "Belum ada catatan sholat pada tanggal ini." else rows.joinToString("\n\n")
-            AlertDialog.Builder(this).setTitle("Laporan sholat · ${day}/${month + 1}/${year}")
+            val message = if (rows.isEmpty()) "Belum ada catatan sholat pada tanggal ini."
+                else rows.sortedBy { it.first }.joinToString("\n\n") { it.second }
+            AlertDialog.Builder(this).setTitle(String.format(Locale.US, "Laporan sholat · %02d/%02d/%04d", day, month + 1, year))
                 .setMessage(message).setPositiveButton("Tutup", null).show()
         }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
-    }
-
-
-    private fun addToday(delta: Int) {
-        prefs.edit()
-            .putString("date", today())
-            .putInt("count", maxOf(0, todayCount() + delta))
-            .apply()
     }
 
     @Suppress("DEPRECATION")
@@ -281,8 +427,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         proximity = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY)
         vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator
 
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    !prayerMode -> finish()
+                    countdownRunnable != null || sessionSaved -> exitPrayer()
+                    else -> confirmCancel()
+                }
+            }
+        })
+
         buildUi()
         render(false)
+
+        val savedRing = prefs.getString("ble_address", null)
+        if (savedRing != null && hasBlePermissions() && ring().isEnabled) ring().connect(savedRing)
 
         if (proximity == null) {
             Toast.makeText(this, "HP ini tidak punya sensor proximity", Toast.LENGTH_LONG).show()
@@ -389,13 +548,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val btnUndo = pill("-1 Sujud") {
-            if (sujud > 0) {
-                if (finished) addToday(-1)
-                sujud--
-                render(true)
-            }
-        }
+        val btnUndo = pill("-1 Sujud") { onSujudCorrection() }
         stylePill(btnUndo, false)
         btnReset = pill("Reset") {
             sujud = 0
@@ -420,6 +573,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val calendarButton = pill("Kalender & Laporan") { showPrayerCalendar() }
         stylePill(calendarButton, false)
         root.addView(calendarButton, lp(wrap, wrap, 10))
+        val ringButton = pill("Cincin & Mode Klik") { showRingSettings() }
+        stylePill(ringButton, false)
+        root.addView(ringButton, lp(wrap, wrap, 10))
 
         root.addView(
             text(
@@ -510,13 +666,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val undo = pill("-1 Sujud") {
-            if (sujud > 0) {
-                if (finished) addToday(-1)
-                sujud--
-                render(true)
-            }
-        }
+        val undo = pill("-1 Sujud") { onSujudCorrection() }
         stylePill(undo, false)
         btnReset = pill("Reset") {
             sujud = 0
@@ -544,6 +694,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val calendarButton = pill("Kalender & Laporan") { showPrayerCalendar() }
         stylePill(calendarButton, false)
         right.addView(calendarButton, lp(wrap, wrap, 5))
+        val ringButton = pill("Cincin & Mode Klik") { showRingSettings() }
+        stylePill(ringButton, false)
+        right.addView(ringButton, lp(wrap, wrap, 5))
         right.addView(
             text("Letakkan HP di samping kiri area dahi, layar menghadap atas.", 11f, muted),
             lp(match, wrap, 5, 8)
@@ -552,31 +705,49 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun buildPrayerUi() {
-        prayerCounter = text("0 / $target", 88f, Color.WHITE, true)
-        timerText = text("Durasi: 00:00:00", 24f, gold, true)
-        val title = text(selectedPrayer, 22f, muted)
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val counter = text("0 / $target", if (landscape) 64f else 88f, Color.WHITE, true)
+        val timer = text("Durasi: 00:00:00", if (landscape) 20f else 24f, gold, true)
+        val hint = text("Selesaikan sholat dengan tenang", 14f, muted)
+        prayerCounter = counter
+        timerText = timer
+        hintText = hint
+        val elapsed = when {
+            sessionSaved -> sessionDurationMs
+            sessionStartElapsed > 0L -> SystemClock.elapsedRealtime() - sessionStartElapsed
+            else -> 0L
+        }
+        timer.text = "Durasi: ${durationText(elapsed)}"
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val undo = pill("-1 Sujud") { onSujudCorrection() }
+        stylePill(undo, false)
+        val cancel = pill("Batal") { if (!sessionSaved) confirmCancel() }
+        stylePill(cancel, false)
+        actions.addView(undo, lp(wrap, wrap, 0, 6))
+        actions.addView(cancel, lp(wrap, wrap, 0, 6))
+        prayerActions = actions
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            addView(title, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)))
-            addView(prayerCounter, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(180)))
-            addView(timerText, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(70)))
-            addView(text("Selesaikan sholat dengan tenang", 14f, muted), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            addView(text(selectedPrayer, 22f, muted), lp(match, wrap))
+            addView(counter, lp(match, wrap, 8))
+            addView(timer, lp(match, wrap, 8))
+            addView(hint, lp(match, wrap, 12))
+            addView(actions, lp(wrap, wrap, 16))
+            setOnClickListener { if (finished && sessionSaved) exitPrayer() }
         }
-        val screen = FrameLayout(this).apply {
+        val screen = ScrollView(this).apply {
+            isFillViewport = true
             setBackgroundColor(dark)
-            addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            setOnClickListener {
-                if (finished) {
-                    prayerMode = false
-                    prayerCounter = null
-                    timerText = null
-                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
-                    buildUi()
-                    render(false)
-                }
-            }
+            addView(content, ViewGroup.LayoutParams(match, match))
         }
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         setContentView(screen)
@@ -618,13 +789,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun render(animate: Boolean) {
         if (prayerMode) {
             prayerCounter?.text = "${(sujud / 2).coerceAtMost(target)} / $target"
-            if (finished) finishPrayerSession()
-            if (finished) prayerCounter?.setOnClickListener {
-                prayerMode = false
-                prayerCounter = null
-                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
-                buildUi()
-                render(false)
+            if (finished) {
+                finishPrayerSession()
+                hintText?.text = "Alhamdulillah, sholat selesai 🤲\nKetuk layar untuk kembali"
+                prayerActions?.visibility = View.GONE
             }
             return
         }
@@ -666,6 +834,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        awaitingBaseline = true // abaikan pembacaan pertama agar tidak ada hitungan palsu setelah resume
         proximity?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
@@ -676,33 +845,49 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         sensorManager.unregisterListener(this)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        when {
+            countdownRunnable != null -> Unit
+            prayerMode -> { buildPrayerUi(); render(false) }
+            else -> { buildUi(); render(false) }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (prayerMode) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_CAMERA, KeyEvent.KEYCODE_ENTER -> {
+                    if (event.repeatCount == 0) onSujudTriggered(TriggerSource.KEY_EVENT)
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.repeatCount == 0) onSujudCorrection(TriggerSource.KEY_EVENT)
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onSensorChanged(event: SensorEvent) {
         val maxRange = proximity?.maximumRange ?: 5f
         val sensorValue = event.values[0]
         updateCalibrationStatus(sensorValue)
         val near = sensorValue < maxRange
-        val now = System.currentTimeMillis()
-
-        // 1 sujud = status berubah dari jauh -> dekat
-        if (near && !isNear && now - lastCountTime > 800 && !finished && (!prayerMode || sessionStartMillis > 0L)) {
-            lastCountTime = now
-            sujud++
-            if (finished) {
-                if (!prayerMode) addToday(1)
-                buzzFinish()
-            } else if (sujud % 2 == 0) {
-                buzz(120)
-            } else {
-                buzz(40)
-            }
-            render(true)
+        if (awaitingBaseline) {
+            awaitingBaseline = false
+            isNear = near
+            return
         }
+        // 1 sujud = status berubah dari jauh -> dekat
+        if (near && !isNear) onSujudTriggered(TriggerSource.PROXIMITY)
         isNear = near
     }
 
     override fun onDestroy() {
-        timerRunnable?.let { handler.removeCallbacks(it) }
-        countdownRunnable?.let { handler.removeCallbacks(it) }
+        cancelTimers()
+        bleRemote?.disconnect()
         super.onDestroy()
     }
 
