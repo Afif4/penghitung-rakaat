@@ -30,6 +30,16 @@
         </activity>
 
         <activity
+            android:name=".RingTestActivity"
+            android:exported="true"
+            android:label="Tes Cincin BLE">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".CameraExperimentActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />
